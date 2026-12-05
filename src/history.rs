@@ -19,7 +19,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 
-use crate::{energy_to_loudness, Error};
+use crate::{Error, energy_to_loudness};
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -29,24 +29,10 @@ use crate::histogram_bins::BOUNDARIES as HISTOGRAM_BOUNDARIES;
 use crate::histogram_bins::ENERGIES as HISTOGRAM_ENERGIES;
 
 fn find_histogram_index(energy: f64) -> usize {
-    let mut min = 0;
-    let mut max = 1000;
-
-    // Binary search
-    loop {
-        let mid = (min + max) / 2;
-        if energy >= HISTOGRAM_BOUNDARIES[mid] {
-            min = mid;
-        } else {
-            max = mid;
-        }
-
-        if max - min == 1 {
-            break;
-        }
-    }
-
-    min
+    let [boundaries @ .., _] = &HISTOGRAM_BOUNDARIES;
+    boundaries
+        .partition_point(|&b| b <= energy)
+        .saturating_sub(1)
 }
 
 /// Histogram of measured energies. See HISTOGRAM_BOUNDARIES and HISTOGRAM_ENERGIES for
@@ -60,7 +46,9 @@ impl Histogram {
 
     fn add(&mut self, energy: f64) {
         let idx = find_histogram_index(energy);
-        self.0[idx] += 1;
+        if let Some(bin) = self.0.get_mut(idx) {
+            *bin += 1;
+        }
     }
 
     fn reset(&mut self) {
@@ -109,14 +97,17 @@ impl Histogram {
             0
         } else {
             let index = find_histogram_index(integrated);
-            if integrated > HISTOGRAM_ENERGIES[index] {
+            if HISTOGRAM_ENERGIES
+                .get(index)
+                .is_some_and(|&energy| integrated > energy)
+            {
                 index + 1
             } else {
                 index
             }
         };
         let before = if let Some(prev_index) = index.checked_sub(1) {
-            h_sum.get(prev_index).cloned().unwrap_or(0)
+            h_sum.get(prev_index).copied().unwrap_or(0)
         } else {
             0
         };
@@ -125,32 +116,28 @@ impl Histogram {
             return 0.0;
         }
 
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "percentile index is non-negative and bounded by sample count"
+        )]
         let percentile_low = ((size - 1) as f64 * 0.1 + 0.5) as u64 + before;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "percentile index is non-negative and bounded by sample count"
+        )]
         let percentile_high = ((size - 1) as f64 * 0.95 + 0.5) as u64 + before;
 
-        let j = h_sum[index..]
-            .binary_search(&(percentile_low + 1))
-            .unwrap_or_else(std::convert::identity);
-        let j = match h_sum[..index + j]
-            .iter()
-            .rposition(|&v| v <= percentile_low)
-        {
-            Some(j) => j + 1,
-            None => 0,
-        };
-        let l_en = HISTOGRAM_ENERGIES[j];
+        let l_idx = index
+            + h_sum
+                .get(index..)
+                .map_or(0, |tail| tail.partition_point(|&v| v <= percentile_low));
+        let l_en = HISTOGRAM_ENERGIES.get(l_idx).copied().unwrap_or(0.0);
 
-        let j = h_sum[index..]
-            .binary_search(&(percentile_high + 1))
-            .unwrap_or_else(std::convert::identity);
-        let j = match h_sum[..index + j]
-            .iter()
-            .rposition(|&v| v <= percentile_high)
-        {
-            Some(j) => j + 1,
-            None => 0,
-        };
-        let h_en = HISTOGRAM_ENERGIES[j];
+        let h_idx = l_idx
+            + h_sum
+                .get(l_idx..)
+                .map_or(0, |tail| tail.partition_point(|&v| v <= percentile_high));
+        let h_en = HISTOGRAM_ENERGIES.get(h_idx).copied().unwrap_or(0.0);
 
         energy_to_loudness(h_en) - energy_to_loudness(l_en)
     }
@@ -209,13 +196,41 @@ impl Queue {
 
         if let Some(relgated_size) = relgated_size.checked_sub(1) {
             let relgated_size = relgated_size as f64;
-            let h_en = q[relgated + (relgated_size * 0.95 + 0.5) as usize];
-            let l_en = q[relgated + (relgated_size * 0.1 + 0.5) as usize];
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "percentile offset is non-negative and bounded by relgated_size"
+            )]
+            let h_idx = relgated + (relgated_size * 0.95 + 0.5) as usize;
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "percentile offset is non-negative and bounded by relgated_size"
+            )]
+            let l_idx = relgated + (relgated_size * 0.1 + 0.5) as usize;
 
-            energy_to_loudness(h_en) - energy_to_loudness(l_en)
-        } else {
-            0.0
+            if let (Some(&h_en), Some(&l_en)) = (q.get(h_idx), q.get(l_idx)) {
+                return energy_to_loudness(h_en) - energy_to_loudness(l_en);
+            }
         }
+        0.0
+    }
+
+    fn sort_and_loudness_range(mut combined: Vec<f64>) -> f64 {
+        let mut contains_nan = false;
+        combined.sort_unstable_by(|a, b| {
+            if let Some(ord) = a.partial_cmp(b) {
+                ord
+            } else {
+                contains_nan = true;
+
+                a.is_nan().cmp(&b.is_nan())
+            }
+        });
+
+        if contains_nan {
+            return f64::NAN;
+        }
+
+        Self::loudness_range(&combined)
     }
 }
 
@@ -267,29 +282,29 @@ impl History {
         }
 
         match self {
-            History::Histogram(ref mut h) => h.add(energy),
-            History::Queue(ref mut q) => q.add(energy),
+            History::Histogram(h) => h.add(energy),
+            History::Queue(q) => q.add(energy),
         }
     }
 
     pub fn set_max_size(&mut self, max: usize) {
         match self {
             History::Histogram(_) => (),
-            History::Queue(ref mut q) => q.set_max_size(max),
+            History::Queue(q) => q.set_max_size(max),
         }
     }
 
     pub fn reset(&mut self) {
         match self {
-            History::Histogram(ref mut h) => h.reset(),
-            History::Queue(ref mut q) => q.reset(),
+            History::Histogram(h) => h.reset(),
+            History::Queue(q) => q.reset(),
         }
     }
 
     fn calc_relative_threshold(&self) -> (u64, f64) {
         match self {
-            History::Histogram(ref h) => h.calc_relative_threshold(),
-            History::Queue(ref q) => q.calc_relative_threshold(),
+            History::Histogram(h) => h.calc_relative_threshold(),
+            History::Queue(q) => q.calc_relative_threshold(),
         }
     }
 
@@ -326,7 +341,10 @@ impl History {
             0
         } else {
             let start_index = find_histogram_index(relative_threshold);
-            if relative_threshold > HISTOGRAM_ENERGIES[start_index] {
+            if HISTOGRAM_ENERGIES
+                .get(start_index)
+                .is_some_and(|&energy| relative_threshold > energy)
+            {
                 start_index + 1
             } else {
                 start_index
@@ -337,19 +355,22 @@ impl History {
             let mut histogram_iterator = None;
             let mut queue_iterator = None;
             match h {
-                History::Histogram(ref h) => {
-                    histogram_iterator = Some(
-                        Iterator::zip(
-                            h.0[start_index..].iter(),
-                            HISTOGRAM_ENERGIES[start_index..].iter(),
-                        )
-                        .map(|(count, energy)| {
+                History::Histogram(h) => {
+                    let (counts, energies) = match (
+                        h.0.get(start_index..),
+                        HISTOGRAM_ENERGIES.get(start_index..),
+                    ) {
+                        (Some(counts), Some(energies)) => (counts, energies),
+                        _ => (&[][..], &[][..]),
+                    };
+                    histogram_iterator = Some(Iterator::zip(counts.iter(), energies.iter()).map(
+                        |(count, energy)| {
                             let loudness = *count as f64 * *energy;
                             (*count, loudness)
-                        }),
-                    )
+                        },
+                    ));
                 }
-                History::Queue(ref q) => {
+                History::Queue(q) => {
                     queue_iterator = Some(q.queue.iter().filter_map(move |loudness| {
                         if *loudness >= relative_threshold {
                             Some((1, *loudness))
@@ -417,18 +438,25 @@ impl History {
     }
 
     pub fn loudness_range(&self) -> f64 {
-        // This can only fail if multiple histories are passed
-        // and have a mix of histograms and queues
-        Self::loudness_range_multiple(&[self]).unwrap()
+        match self {
+            History::Histogram(h) => Histogram::loudness_range(&h.0),
+            History::Queue(q) => {
+                let mut combined = Vec::with_capacity(q.queue.len());
+                let (v1, v2) = q.queue.as_slices();
+                combined.extend_from_slice(v1);
+                combined.extend_from_slice(v2);
+                Queue::sort_and_loudness_range(combined)
+            }
+        }
     }
 
     pub fn loudness_range_multiple(s: &[&Self]) -> Result<f64, Error> {
-        if s.is_empty() {
+        let Some(first) = s.first() else {
             return Ok(0.0);
-        }
+        };
 
-        match s[0] {
-            History::Histogram(ref h) => {
+        match first {
+            History::Histogram(h) => {
                 let mut combined;
 
                 let combined = if s.len() == 1 {
@@ -438,7 +466,7 @@ impl History {
 
                     for h in s {
                         match h {
-                            History::Histogram(ref h) => {
+                            History::Histogram(h) => {
                                 for (i, o) in Iterator::zip(h.0.iter(), combined.iter_mut()) {
                                     *o += *i;
                                 }
@@ -456,7 +484,7 @@ impl History {
                 let mut len = 0;
                 for h in s {
                     match h {
-                        History::Queue(ref q) => {
+                        History::Queue(q) => {
                             len += q.queue.len();
                         }
                         _ => return Err(Error::InvalidMode),
@@ -466,7 +494,7 @@ impl History {
                 let mut combined = Vec::with_capacity(len);
                 for h in s {
                     match h {
-                        History::Queue(ref q) => {
+                        History::Queue(q) => {
                             let (v1, v2) = q.queue.as_slices();
                             combined.extend_from_slice(v1);
                             combined.extend_from_slice(v2);
@@ -475,22 +503,7 @@ impl History {
                     }
                 }
 
-                let mut contains_nan = false;
-                combined.sort_unstable_by(|a, b| {
-                    if let Some(ord) = a.partial_cmp(b) {
-                        ord
-                    } else {
-                        contains_nan = true;
-
-                        a.is_nan().cmp(&b.is_nan())
-                    }
-                });
-
-                if contains_nan {
-                    return Ok(f64::NAN);
-                }
-
-                Ok(Queue::loudness_range(&combined))
+                Ok(Queue::sort_and_loudness_range(combined))
             }
         }
     }

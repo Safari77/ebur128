@@ -178,90 +178,91 @@ impl Filter {
         assert!(src.channels() == self.channels as usize);
         assert!(self.filter_state.len() == self.channels as usize);
 
-        ftz::with_ftz(|ftz| {
-            if self.calculate_sample_peak {
-                assert!(self.sample_peak.len() == self.channels as usize);
+        if self.calculate_sample_peak {
+            assert!(self.sample_peak.len() == self.channels as usize);
 
-                for (c, sample_peak) in self.sample_peak.iter_mut().enumerate() {
-                    let mut max = 0.0;
+            for (c, sample_peak) in self.sample_peak.iter_mut().enumerate() {
+                let mut max = 0.0;
 
-                    assert!(c < src.channels());
+                assert!(c < src.channels());
 
-                    src.foreach_sample(c, |sample| {
-                        let v = sample.as_f64_raw().abs();
-                        if v > max {
-                            max = v;
-                        }
-                    });
+                src.foreach_sample(c, |sample| {
+                    let v = sample.as_f64_raw().abs();
+                    if v > max {
+                        max = v;
+                    }
+                });
 
-                    max /= T::MAX_AMPLITUDE;
-                    if max > *sample_peak {
-                        *sample_peak = max;
+                max /= T::MAX_AMPLITUDE;
+                if max > *sample_peak {
+                    *sample_peak = max;
+                }
+            }
+        }
+
+        if self.calculate_loudness {
+            assert!(dest.len().is_multiple_of(self.channels as usize));
+            let dest_stride = dest.len() / self.channels as usize;
+            assert!(dest_index + src.frames() <= dest_stride);
+            // An empty destination means there are no frames to filter, but
+            // chunks_exact_mut() below panics on a chunk size of 0.
+            if dest_stride == 0 {
+                return;
+            }
+
+            let Filter {
+                ref mut filter_state,
+                ref a,
+                ref b,
+                ..
+            } = *self;
+
+            for (c, ((channel_map, dest), filter_state)) in channel_map
+                .iter()
+                .zip(dest.chunks_exact_mut(dest_stride))
+                .zip(filter_state.iter_mut())
+                .enumerate()
+            {
+                if *channel_map == crate::ebur128::Channel::Unused {
+                    continue;
+                }
+
+                assert!(c < src.channels());
+
+                let Some(dest_slice) = dest.get_mut(dest_index..) else {
+                    continue;
+                };
+
+                src.foreach_sample_zipped(c, dest_slice.iter_mut(), |src, dest| {
+                    filter_state[0] = (*src).to_sample::<f64>()
+                        - a[1] * filter_state[1]
+                        - a[2] * filter_state[2]
+                        - a[3] * filter_state[3]
+                        - a[4] * filter_state[4];
+                    *dest = b[0] * filter_state[0]
+                        + b[1] * filter_state[1]
+                        + b[2] * filter_state[2]
+                        + b[3] * filter_state[3]
+                        + b[4] * filter_state[4];
+
+                    filter_state[4] = filter_state[3];
+                    filter_state[3] = filter_state[2];
+                    filter_state[2] = filter_state[1];
+                    filter_state[1] = filter_state[0];
+                });
+
+                for v in filter_state {
+                    if v.abs() < f64::MIN_POSITIVE {
+                        *v = 0.0;
                     }
                 }
             }
+        }
 
-            if self.calculate_loudness {
-                assert!(dest.len() % self.channels as usize == 0);
-                let dest_stride = dest.len() / self.channels as usize;
-                assert!(dest_index + src.frames() <= dest_stride);
-                // An empty destination means there are no frames to filter, but
-                // chunks_exact_mut() below panics on a chunk size of 0.
-                if dest_stride == 0 {
-                    return;
-                }
-
-                for (c, (channel_map, dest)) in
-                    Iterator::zip(channel_map.iter(), dest.chunks_exact_mut(dest_stride))
-                        .enumerate()
-                {
-                    if *channel_map == crate::ebur128::Channel::Unused {
-                        continue;
-                    }
-
-                    assert!(c < src.channels());
-
-                    let Filter {
-                        ref mut filter_state,
-                        ref a,
-                        ref b,
-                        ..
-                    } = *self;
-                    let filter_state = &mut filter_state[c];
-
-                    src.foreach_sample_zipped(c, dest[dest_index..].iter_mut(), |src, dest| {
-                        filter_state[0] = (*src).to_sample::<f64>()
-                            - a[1] * filter_state[1]
-                            - a[2] * filter_state[2]
-                            - a[3] * filter_state[3]
-                            - a[4] * filter_state[4];
-                        *dest = b[0] * filter_state[0]
-                            + b[1] * filter_state[1]
-                            + b[2] * filter_state[2]
-                            + b[3] * filter_state[3]
-                            + b[4] * filter_state[4];
-
-                        filter_state[4] = filter_state[3];
-                        filter_state[3] = filter_state[2];
-                        filter_state[2] = filter_state[1];
-                        filter_state[1] = filter_state[0];
-                    });
-
-                    if ftz.is_none() {
-                        for v in filter_state {
-                            if v.abs() < f64::MIN_POSITIVE {
-                                *v = 0.0;
-                            }
-                        }
-                    }
-                }
-            }
-
-            if let Some(ref mut tp) = self.tp {
-                assert!(self.true_peak.len() == self.channels as usize);
-                tp.check_true_peak(src, &mut self.true_peak);
-            }
-        });
+        if let Some(ref mut tp) = self.tp {
+            assert!(self.true_peak.len() == self.channels as usize);
+            tp.check_true_peak(src, &mut self.true_peak);
+        }
     }
 
     pub fn seed<'a, T: Sample + 'a, S: crate::Samples<'a, T>>(
@@ -273,50 +274,47 @@ impl Filter {
         assert!(src.channels() == self.channels as usize);
         assert!(self.filter_state.len() == self.channels as usize);
 
-        ftz::with_ftz(|ftz| {
-            if self.calculate_loudness {
-                for (c, channel_map) in channel_map.iter().enumerate() {
-                    if *channel_map == crate::ebur128::Channel::Unused {
-                        continue;
-                    }
+        if self.calculate_loudness {
+            let Filter {
+                ref mut filter_state,
+                ref a,
+                ..
+            } = *self;
 
-                    assert!(c < src.channels());
+            for (c, (channel_map, filter_state)) in
+                channel_map.iter().zip(filter_state.iter_mut()).enumerate()
+            {
+                if *channel_map == crate::ebur128::Channel::Unused {
+                    continue;
+                }
 
-                    let Filter {
-                        ref mut filter_state,
-                        ref a,
-                        ..
-                    } = *self;
-                    let filter_state = &mut filter_state[c];
+                assert!(c < src.channels());
 
-                    src.foreach_sample(c, |src| {
-                        filter_state[0] = (*src).to_sample::<f64>()
-                            - a[1] * filter_state[1]
-                            - a[2] * filter_state[2]
-                            - a[3] * filter_state[3]
-                            - a[4] * filter_state[4];
+                src.foreach_sample(c, |src| {
+                    filter_state[0] = (*src).to_sample::<f64>()
+                        - a[1] * filter_state[1]
+                        - a[2] * filter_state[2]
+                        - a[3] * filter_state[3]
+                        - a[4] * filter_state[4];
 
-                        filter_state[4] = filter_state[3];
-                        filter_state[3] = filter_state[2];
-                        filter_state[2] = filter_state[1];
-                        filter_state[1] = filter_state[0];
-                    });
+                    filter_state[4] = filter_state[3];
+                    filter_state[3] = filter_state[2];
+                    filter_state[2] = filter_state[1];
+                    filter_state[1] = filter_state[0];
+                });
 
-                    if ftz.is_none() {
-                        for v in filter_state {
-                            if v.abs() < f64::MIN_POSITIVE {
-                                *v = 0.0;
-                            }
-                        }
+                for v in filter_state {
+                    if v.abs() < f64::MIN_POSITIVE {
+                        *v = 0.0;
                     }
                 }
             }
+        }
 
-            if let Some(ref mut tp) = self.tp {
-                assert!(self.true_peak.len() == self.channels as usize);
-                tp.seed(src);
-            }
-        });
+        if let Some(ref mut tp) = self.tp {
+            assert!(self.true_peak.len() == self.channels as usize);
+            tp.seed(src);
+        }
     }
 
     pub fn calc_gating_block(
@@ -328,7 +326,7 @@ impl Filter {
         let mut sum = 0.0;
 
         let channels = channel_map.len();
-        assert!(audio_data.len() % channels == 0);
+        assert!(audio_data.len().is_multiple_of(channels));
         let audio_data_stride = audio_data.len() / channels;
         assert!(audio_data_index <= audio_data_stride);
 
@@ -350,16 +348,25 @@ impl Filter {
             // XXX: Don't use channel_sum += sum() here because that gives slightly different
             // results than the C version because of rounding errors
             if audio_data_index < frames_per_block {
-                for frame in &audio_data[..audio_data_index] {
-                    channel_sum += *frame * *frame;
+                if let Some(head) = audio_data.get(..audio_data_index) {
+                    for frame in head {
+                        channel_sum += *frame * *frame;
+                    }
                 }
 
-                for frame in &audio_data[(audio_data.len() - frames_per_block + audio_data_index)..]
+                if let Some(tail) = audio_data
+                    .len()
+                    .checked_sub(frames_per_block - audio_data_index)
+                    .and_then(|start| audio_data.get(start..))
                 {
-                    channel_sum += *frame * *frame;
+                    for frame in tail {
+                        channel_sum += *frame * *frame;
+                    }
                 }
-            } else {
-                for frame in &audio_data[(audio_data_index - frames_per_block)..audio_data_index] {
+            } else if let Some(slice) =
+                audio_data.get((audio_data_index - frames_per_block)..audio_data_index)
+            {
+                for frame in slice {
                     channel_sum += *frame * *frame;
                 }
             }
@@ -385,60 +392,6 @@ impl Filter {
         sum /= frames_per_block as f64;
 
         sum
-    }
-}
-
-#[cfg(all(
-    any(target_arch = "x86", target_arch = "x86_64"),
-    target_feature = "sse2"
-))]
-mod ftz {
-    #[cfg(target_arch = "x86")]
-    #[allow(deprecated)]
-    use std::arch::x86::{_mm_getcsr, _mm_setcsr, _MM_FLUSH_ZERO_ON};
-    #[cfg(target_arch = "x86_64")]
-    #[allow(deprecated)]
-    use std::arch::x86_64::{_mm_getcsr, _mm_setcsr, _MM_FLUSH_ZERO_ON};
-
-    pub struct Ftz(u32);
-
-    impl Ftz {
-        #[allow(deprecated)]
-        unsafe fn new() -> Self {
-            let csr = _mm_getcsr();
-            _mm_setcsr(csr | _MM_FLUSH_ZERO_ON);
-            Ftz(csr)
-        }
-    }
-
-    impl Drop for Ftz {
-        #[allow(deprecated)]
-        fn drop(&mut self) {
-            unsafe {
-                _mm_setcsr(self.0);
-            }
-        }
-    }
-
-    pub fn with_ftz<F: FnOnce(Option<&Ftz>) -> T, T>(func: F) -> T {
-        // Safety: MXCSR is unset in any case when Ftz goes out of scope and the closure also can't
-        // mem::forget() it to prevent running the Drop impl.
-        unsafe {
-            let ftz = Ftz::new();
-            func(Some(&ftz))
-        }
-    }
-}
-
-#[cfg(not(any(all(
-    any(target_arch = "x86", target_arch = "x86_64"),
-    target_feature = "sse2"
-)),))]
-mod ftz {
-    pub enum Ftz {}
-
-    pub fn with_ftz<F: FnOnce(Option<&Ftz>) -> T, T>(func: F) -> T {
-        func(None)
     }
 }
 

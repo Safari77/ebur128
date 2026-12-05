@@ -2,15 +2,13 @@
 name = "ebur128"
 version = "0.1.11"
 authors = ["Sebastian Dröge <sebastian@centricular.com>"]
-edition = "2018"
+edition = "2024"
 categories = ["multimedia"]
 keywords = ["multimedia", "audio", "dsp"]
 description = "Implementation of the EBU R128 loudness standard"
 repository = "https://github.com/sdroege/ebur128"
-homepage = "https://github.com/sdroege/ebur128"
 license = "MIT"
 readme = "README.md"
-rust-version = "1.60"
 
 [dependencies]
 bitflags = "2"

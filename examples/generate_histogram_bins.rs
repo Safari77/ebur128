@@ -23,7 +23,7 @@ use std::fs;
 use std::io::prelude::*;
 use std::path::PathBuf;
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     path.push("src");
     path.push("histogram_bins.rs");
@@ -75,8 +75,8 @@ pub static BOUNDARIES: [f64; 1001] = {boundaries:#.prec$?};
         energies = &energies[..],
         boundaries = &boundaries[..],
         prec = 36,
-    )
-    .expect("Failed to format file contents");
+    )?;
 
-    fs::write(path, contents).expect("Failed to write file");
+    fs::write(path, contents)?;
+    Ok(())
 }

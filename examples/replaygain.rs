@@ -1,4 +1,4 @@
-use ebur128::{energy_to_loudness, EbuR128, Mode};
+use ebur128::{EbuR128, Mode, energy_to_loudness};
 use hound::WavReader;
 use std::path::Path;
 
@@ -16,23 +16,23 @@ struct TrackData {
     pub energy: f64,
 }
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let input_path = std::env::args()
         .nth(1)
-        .expect("Please specify input wav directory path");
+        .ok_or("Please specify input wav directory path")?;
 
     let mut album_peak: f64 = 0.0;
     let mut album_gating_block_count: u64 = 0;
     let mut album_energy: f64 = 0.0;
 
-    for dir_entry in std::fs::read_dir(&input_path).expect("Failed to read directory path") {
-        let dir_entry = dir_entry.expect("Failed to read dir entry");
-        let metadata = dir_entry.metadata().expect("Failed to read metadata");
+    for dir_entry in std::fs::read_dir(&input_path)? {
+        let dir_entry = dir_entry?;
+        let metadata = dir_entry.metadata()?;
         if !metadata.is_file() {
             continue;
         }
 
-        let track_data = analyze_file(&dir_entry.path());
+        let track_data = analyze_file(&dir_entry.path())?;
         let track_gain = REPLAYGAIN2_REFERENCE_LUFS - track_data.loudness;
         let track_peak = track_data.peak;
 
@@ -63,46 +63,41 @@ fn main() {
     println!("REPLAYGAIN_ALBUM_GAIN={album_gain:.2} dB");
     println!("REPLAYGAIN_ALBUM_PEAK={album_peak:.6}");
     println!("REPLAYGAIN_REFERNCE_LOUDNESS={REPLAYGAIN2_REFERENCE_LUFS:.2} LUFS");
+    Ok(())
 }
 
-fn analyze_file(input_path: &Path) -> TrackData {
-    let mut reader = WavReader::open(input_path).expect("Failed to open WAV file");
+fn analyze_file(input_path: &Path) -> Result<TrackData, Box<dyn std::error::Error>> {
+    let mut reader = WavReader::open(input_path)?;
 
     let spec = reader.spec();
-    let channels = spec.channels as usize;
+    let channels = usize::from(spec.channels);
     let rate = spec.sample_rate;
-    let mut ebur128 =
-        EbuR128::new(channels as u32, rate, Mode::all()).expect("Failed to create ebur128");
+    let mut ebur128 = EbuR128::new(u32::from(spec.channels), rate, Mode::all())?;
 
     let samples: Vec<f32> = reader
         .samples::<i16>()
-        .map(|s| s.unwrap() as f32 / i16::MAX as f32)
-        .collect();
+        .map(|s| s.map(|sample| f32::from(sample) / f32::from(i16::MAX)))
+        .collect::<Result<_, _>>()?;
     let chunk_size = rate; // 1s
 
     // Compute loudness
     for chunk in samples.chunks(chunk_size as usize * channels) {
-        ebur128.add_frames_f32(chunk).expect("Failed to add frames");
-        ebur128
-            .loudness_global()
-            .expect("Failed to get global loudness");
+        ebur128.add_frames_f32(chunk)?;
+        let _ = ebur128.loudness_global()?;
     }
 
-    let loudness = ebur128
-        .loudness_global()
-        .expect("Failed to get global loudness");
-    let peak = (0..channels)
-        .map(|channel_index| ebur128.sample_peak(channel_index as u32))
-        .try_fold(0.0f64, |a, b| b.map(|b| a.max(b)))
-        .expect("Failed to determine peak");
+    let loudness = ebur128.loudness_global()?;
+    let peak = (0..spec.channels)
+        .map(|channel_index| ebur128.sample_peak(u32::from(channel_index)))
+        .try_fold(0.0f64, |a, b| b.map(|b| a.max(b)))?;
     let (gating_block_count, energy) = ebur128
         .gating_block_count_and_energy()
-        .expect("failed to get gating block count and loudness");
+        .ok_or("failed to get gating block count and loudness")?;
 
-    TrackData {
+    Ok(TrackData {
         loudness,
         peak,
         gating_block_count,
         energy,
-    }
+    })
 }

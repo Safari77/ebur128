@@ -25,47 +25,53 @@ use std::f64::consts::PI;
 const ALMOST_ZERO: f64 = 0.000001;
 const TAPS: usize = 48;
 
-/// A circular buffer offering fixed-length continous views into data
-/// This is enabled by writing data twice, also to a "shadow"-buffer following the primary buffer,
-/// The tradeoff is writing all data twice, the gain is giving the compiler continuous view with
-/// predictable length into the data, unlocking some more optimizations
+/// A circular buffer offering fixed-length contiguous views into data.
+/// This is enabled by writing data twice, also to a "shadow"-buffer following the primary buffer.
+/// The tradeoff is writing all data twice, the gain is giving the compiler a contiguous view with
+/// predictable length into the data, unlocking some more optimizations.
 #[derive(Clone, Debug)]
 struct RollingBuffer<T, const N: usize> {
-    buf: [T; TAPS],
+    buf: [[T; N]; 2],
     position: usize,
 }
 
 impl<T: Default + Copy, const N: usize> RollingBuffer<T, N> {
     fn new() -> Self {
-        assert!(N * 2 <= TAPS);
+        const {
+            assert!(N > 0 && N * 2 <= TAPS);
+        }
 
-        let buf: [T; TAPS] = [Default::default(); TAPS];
-
-        Self { buf, position: N }
+        Self {
+            buf: [[Default::default(); N]; 2],
+            position: 0,
+        }
     }
 
     #[inline(always)]
-    fn push_front(&mut self, v: T) {
-        if self.position == 0 {
-            self.position = N - 1;
+    fn push_front(&mut self, v: T) -> &[T; N] {
+        // Guarding `self.position >= N` lets the compiler prove `pos < N` for every
+        // subsequent buffer access, eliminating bounds checks while staying 100% safe.
+        let pos = if self.position == 0 || self.position >= N {
+            N - 1
         } else {
-            self.position -= 1;
-        }
-        // this is safe, since self.position is always kept below N, which is checked at creation
-        // to be `<= buf.size() / 2`
-        unsafe {
-            *self.buf.get_unchecked_mut(self.position) = v;
-            *self.buf.get_unchecked_mut(self.position + N) = v;
-        }
-    }
-}
+            self.position - 1
+        };
+        self.position = pos;
 
-impl<T, const N: usize> AsRef<[T; N]> for RollingBuffer<T, N> {
-    #[inline(always)]
-    fn as_ref(&self) -> &[T; N] {
-        // this is safe, since self.position is always kept below N, which is checked at creation
-        // to be `<= buf.size() / 2`
-        unsafe { &*(self.buf.get_unchecked(self.position) as *const T as *const [T; N]) }
+        let [first, second] = &mut self.buf;
+        if let Some(slot) = first.get_mut(pos) {
+            *slot = v;
+        }
+        if let Some(slot) = second.get_mut(pos) {
+            *slot = v;
+        }
+
+        let [fallback, _] = &self.buf;
+        self.buf
+            .as_flattened()
+            .get(pos..)
+            .and_then(|s| s.first_chunk::<N>())
+            .unwrap_or(fallback)
     }
 }
 
@@ -102,11 +108,16 @@ where
 
             // Calculate sinc and apply hanning window
             let m = j - window / 2.0;
-            *coeff = if m.abs() > ALMOST_ZERO {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "FIR filter coefficients are computed in f64 and intentionally narrowed to f32"
+            )]
+            let value = if m.abs() > ALMOST_ZERO {
                 w * f64::sin(m * PI / FACTOR as f64) / (m * PI / FACTOR as f64)
             } else {
                 w
             } as f32;
+            *coeff = value;
         }
 
         Self {
@@ -116,12 +127,10 @@ where
     }
 
     pub fn interpolate(&mut self, frame: F) -> [F; FACTOR] {
-        // Write in Frames in reverse, to enable forward-scanning with filter
-        self.buffer.push_front(frame);
+        // Write frames in reverse to enable forward-scanning with the filter.
+        let buf = self.buffer.push_front(frame);
 
         let mut output: [F; FACTOR] = [Default::default(); FACTOR];
-
-        let buf = self.buffer.as_ref();
 
         for (filter_coeffs, input_frame) in Iterator::zip(self.filter.iter(), buf) {
             for (output_frame, coeff) in Iterator::zip(output.iter_mut(), filter_coeffs) {

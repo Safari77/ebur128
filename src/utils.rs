@@ -80,7 +80,7 @@ impl<'a, S> Interleaved<'a, S> {
             return Err(crate::Error::NoMem);
         }
 
-        if data.len() % channels != 0 {
+        if !data.len().is_multiple_of(channels) {
             return Err(crate::Error::NoMem);
         }
 
@@ -94,7 +94,9 @@ impl<'a, S: Sample> Samples<'a, S> for Interleaved<'a, S> {
         assert!(channel < self.channels);
 
         for v in self.data.chunks_exact(self.channels) {
-            func(&v[channel])
+            if let Some(sample) = v.get(channel) {
+                func(sample);
+            }
         }
     }
 
@@ -108,15 +110,34 @@ impl<'a, S: Sample> Samples<'a, S> for Interleaved<'a, S> {
         assert!(channel < self.channels);
 
         for (v, u) in Iterator::zip(self.data.chunks_exact(self.channels), iter) {
-            func(&v[channel], u)
+            if let Some(sample) = v.get(channel) {
+                func(sample, u);
+            }
         }
     }
 
     #[inline]
     fn foreach_frame<F: Frame<Sample = S>>(&self, mut func: impl FnMut(F)) {
         assert_eq!(F::CHANNELS, self.channels);
-        for f in self.data.chunks_exact(self.channels) {
-            func(F::from_samples(&mut f.iter().copied()).unwrap());
+        match F::CHANNELS {
+            1 => {
+                for &s0 in self.data {
+                    func(F::from_fn(|_| s0));
+                }
+            }
+            2 => {
+                let (chunks, _) = self.data.as_chunks::<2>();
+                for &[s0, s1] in chunks {
+                    func(F::from_fn(|c| if c == 0 { s0 } else { s1 }));
+                }
+            }
+            _ => {
+                for f in self.data.chunks_exact(F::CHANNELS) {
+                    if let Some(frame) = F::from_samples(&mut f.iter().copied()) {
+                        func(frame);
+                    }
+                }
+            }
         }
     }
 
@@ -158,18 +179,19 @@ pub struct Planar<'a, S> {
 impl<'a, S> Planar<'a, S> {
     /// Create a new wrapper around the planar channels and do a sanity check.
     pub fn new(data: &'a [&'a [S]]) -> Result<Self, crate::Error> {
-        if data.is_empty() {
+        let Some((first, rest)) = data.split_first() else {
             return Err(crate::Error::NoMem);
-        }
+        };
 
-        if data.iter().any(|d| data[0].len() != d.len()) {
+        let len = first.len();
+        if rest.iter().any(|d| d.len() != len) {
             return Err(crate::Error::NoMem);
         }
 
         Ok(Planar {
             data,
             start: 0,
-            end: data[0].len(),
+            end: len,
         })
     }
 }
@@ -179,8 +201,14 @@ impl<'a, S: Sample> Samples<'a, S> for Planar<'a, S> {
     fn foreach_sample(&self, channel: usize, mut func: impl FnMut(&'a S)) {
         assert!(channel < self.data.len());
 
-        for v in &self.data[channel][self.start..self.end] {
-            func(v)
+        if let Some(slice) = self
+            .data
+            .get(channel)
+            .and_then(|ch| ch.get(self.start..self.end))
+        {
+            for v in slice {
+                func(v);
+            }
         }
     }
 
@@ -193,8 +221,14 @@ impl<'a, S: Sample> Samples<'a, S> for Planar<'a, S> {
     ) {
         assert!(channel < self.data.len());
 
-        for (v, u) in Iterator::zip(self.data[channel][self.start..self.end].iter(), iter) {
-            func(v, u)
+        if let Some(slice) = self
+            .data
+            .get(channel)
+            .and_then(|ch| ch.get(self.start..self.end))
+        {
+            for (v, u) in Iterator::zip(slice.iter(), iter) {
+                func(v, u);
+            }
         }
     }
 
@@ -202,8 +236,34 @@ impl<'a, S: Sample> Samples<'a, S> for Planar<'a, S> {
     fn foreach_frame<F: Frame<Sample = S>>(&self, mut func: impl FnMut(F)) {
         let channels = self.data.len();
         assert_eq!(F::CHANNELS, channels);
-        for f in self.start..self.end {
-            func(F::from_fn(|c| self.data[c][f]));
+        match self.data {
+            [c0] => {
+                if let Some(s0) = c0.get(self.start..self.end) {
+                    for &v0 in s0 {
+                        func(F::from_fn(|_| v0));
+                    }
+                }
+            }
+            [c0, c1] => {
+                if let (Some(s0), Some(s1)) =
+                    (c0.get(self.start..self.end), c1.get(self.start..self.end))
+                {
+                    for (&v0, &v1) in s0.iter().zip(s1.iter()) {
+                        func(F::from_fn(|c| if c == 0 { v0 } else { v1 }));
+                    }
+                }
+            }
+            _ => {
+                for f in self.start..self.end {
+                    func(F::from_fn(|c| {
+                        self.data
+                            .get(c)
+                            .and_then(|ch| ch.get(f))
+                            .copied()
+                            .unwrap_or(S::EQUILIBRIUM)
+                    }));
+                }
+            }
         }
     }
 
@@ -283,60 +343,27 @@ pub trait FrameAccumulator: Frame {
     fn retain_max_samples(&mut self, other: &Self);
 }
 
-impl<F: Frame, S> FrameAccumulator for F
+impl<const N: usize, S> FrameAccumulator for [S; N]
 where
     S: SampleAccumulator + std::fmt::Debug,
-    F: IndexMut<Target = S>,
+    [S; N]: Frame<Sample = S>,
 {
     #[inline(always)]
     fn scale_add(&mut self, other: &Self, coeff: f32) {
-        for i in 0..Self::CHANNELS {
-            self.index_mut(i).scale_add(*other.index(i), coeff);
+        for (this, &rhs) in self.iter_mut().zip(other.iter()) {
+            this.scale_add(rhs, coeff);
         }
     }
 
+    #[inline(always)]
     fn retain_max_samples(&mut self, other: &Self) {
-        for i in 0..Self::CHANNELS {
-            let this = self.index_mut(i);
-            let other = other.index(i);
-            if *other > *this {
-                *this = *other;
+        for (this, &rhs) in self.iter_mut().zip(other.iter()) {
+            if rhs > *this {
+                *this = rhs;
             }
         }
     }
 }
-
-// Required since std::ops::IndexMut seem to not be implemented for arrays
-// making FrameAcc hard to implement for auto-vectorization
-// IndexMut seems to be coming to stdlib, when https://github.com/rust-lang/rust/pull/74989
-// implemented, this trait can be removed
-pub trait IndexMut {
-    type Target;
-    fn index_mut(&mut self, i: usize) -> &mut Self::Target;
-    fn index(&self, i: usize) -> &Self::Target;
-}
-
-macro_rules! index_mut_impl {
-    ( $channels:expr ) => {
-        impl<T: SampleAccumulator> IndexMut for [T; $channels] {
-            type Target = T;
-            #[inline(always)]
-            fn index_mut(&mut self, i: usize) -> &mut Self::Target {
-                &mut self[i]
-            }
-            #[inline(always)]
-            fn index(&self, i: usize) -> &Self::Target {
-                &self[i]
-            }
-        }
-    };
-}
-
-index_mut_impl!(1);
-index_mut_impl!(2);
-index_mut_impl!(4);
-index_mut_impl!(6);
-index_mut_impl!(8);
 
 pub trait SampleAccumulator: Sample {
     fn scale_add(&mut self, other: Self, coeff: f32);
@@ -357,6 +384,10 @@ impl SampleAccumulator for f32 {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "test signal generator intentionally narrows bounded ranges"
+)]
 pub mod tests {
     use dasp_sample::{FromSample, Sample};
     use quickcheck::Arbitrary;

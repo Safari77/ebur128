@@ -1,7 +1,4 @@
-// std::hint::black_box is newer than the library MSRV, but benches are never built with the MSRV toolchain
-#![allow(clippy::incompatible_msrv)]
-
-use criterion::{criterion_group, criterion_main, Criterion};
+use criterion::{Criterion, criterion_group, criterion_main};
 use std::hint::black_box;
 
 #[cfg(feature = "c-tests")]
@@ -44,7 +41,7 @@ pub fn criterion_benchmark(c: &mut Criterion) {
         let mut data = vec![0f64; 48_000 * 3 * 2];
         let mut accumulator = 0.0;
         let step = 2.0 * std::f64::consts::PI * 440.0 / 48_000.0;
-        for out in data.chunks_exact_mut(2) {
+        for out in data.as_chunks_mut::<2>().0 {
             let val = f64::sin(accumulator);
             out[0] = val;
             out[1] = val;

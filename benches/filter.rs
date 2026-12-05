@@ -1,7 +1,10 @@
-// std::hint::black_box is newer than the library MSRV, but benches are never built with the MSRV toolchain
-#![allow(clippy::incompatible_msrv)]
+#![expect(
+    clippy::unwrap_used,
+    clippy::cast_possible_truncation,
+    reason = "benchmark fixture setup"
+)]
 
-use criterion::{criterion_group, criterion_main, Criterion};
+use criterion::{Criterion, criterion_group, criterion_main};
 use std::hint::black_box;
 
 use ebur128::filter;
@@ -53,7 +56,7 @@ pub fn criterion_benchmark(c: &mut Criterion) {
         let mut accumulator = 0.0;
         let step = 2.0 * std::f32::consts::PI * 440.0 / 48_000.0;
         for (out, (fst, snd)) in Iterator::zip(
-            data.chunks_exact_mut(2),
+            data.as_chunks_mut::<2>().0.iter_mut(),
             Iterator::zip(fst.iter_mut(), snd.iter_mut()),
         ) {
             let val = f32::sin(accumulator) * i16::MAX as f32;
@@ -117,7 +120,7 @@ pub fn criterion_benchmark(c: &mut Criterion) {
         let mut accumulator = 0.0;
         let step = 2.0 * std::f32::consts::PI * 440.0 / 48_000.0;
         for (out, (fst, snd)) in Iterator::zip(
-            data.chunks_exact_mut(2),
+            data.as_chunks_mut::<2>().0.iter_mut(),
             Iterator::zip(fst.iter_mut(), snd.iter_mut()),
         ) {
             let val = f32::sin(accumulator) * i32::MAX as f32;
@@ -181,7 +184,7 @@ pub fn criterion_benchmark(c: &mut Criterion) {
         let mut accumulator = 0.0;
         let step = 2.0 * std::f32::consts::PI * 440.0 / 48_000.0;
         for (out, (fst, snd)) in Iterator::zip(
-            data.chunks_exact_mut(2),
+            data.as_chunks_mut::<2>().0.iter_mut(),
             Iterator::zip(fst.iter_mut(), snd.iter_mut()),
         ) {
             let val = f32::sin(accumulator);
@@ -245,7 +248,7 @@ pub fn criterion_benchmark(c: &mut Criterion) {
         let mut accumulator = 0.0;
         let step = 2.0 * std::f32::consts::PI * 440.0 / 48_000.0;
         for (out, (fst, snd)) in Iterator::zip(
-            data.chunks_exact_mut(2),
+            data.as_chunks_mut::<2>().0.iter_mut(),
             Iterator::zip(fst.iter_mut(), snd.iter_mut()),
         ) {
             let val = f32::sin(accumulator);

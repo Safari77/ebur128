@@ -22,7 +22,7 @@
 use crate::interp::InterpF;
 use crate::utils::{FrameAccumulator, Sample};
 use dasp_frame::Frame;
-use smallvec::{smallvec, SmallVec};
+use smallvec::{SmallVec, smallvec};
 
 use UpsamplingScanner::*;
 
@@ -30,14 +30,14 @@ use UpsamplingScanner::*;
 enum UpsamplingScanner {
     Mono2F(InterpF<24, 2, [f32; 1]>),
     Stereo2F(InterpF<24, 2, [f32; 2]>),
-    Quad2F(InterpF<24, 2, [f32; 4]>),
-    Surround2F(InterpF<24, 2, [f32; 6]>),
-    OctoSurround2F(InterpF<24, 2, [f32; 8]>),
+    Quad2F(Box<InterpF<24, 2, [f32; 4]>>),
+    Surround2F(Box<InterpF<24, 2, [f32; 6]>>),
+    OctoSurround2F(Box<InterpF<24, 2, [f32; 8]>>),
     Mono4F(InterpF<12, 4, [f32; 1]>),
     Stereo4F(InterpF<12, 4, [f32; 2]>),
-    Quad4F(InterpF<12, 4, [f32; 4]>),
-    Surround4F(InterpF<12, 4, [f32; 6]>),
-    OctoSurround4F(InterpF<12, 4, [f32; 8]>),
+    Quad4F(Box<InterpF<12, 4, [f32; 4]>>),
+    Surround4F(Box<InterpF<12, 4, [f32; 6]>>),
+    OctoSurround4F(Box<InterpF<12, 4, [f32; 8]>>),
     Generic2F(Box<[InterpF<24, 2, [f32; 1]>]>),
     Generic4F(Box<[InterpF<12, 4, [f32; 1]>]>),
 }
@@ -59,14 +59,14 @@ impl UpsamplingScanner {
         Some(match (channels as usize, interp_factor) {
             (1, Factor::Two) => Mono2F(InterpF::new()),
             (2, Factor::Two) => Stereo2F(InterpF::new()),
-            (4, Factor::Two) => Quad2F(InterpF::new()),
-            (6, Factor::Two) => Surround2F(InterpF::new()),
-            (8, Factor::Two) => OctoSurround2F(InterpF::new()),
+            (4, Factor::Two) => Quad2F(Box::default()),
+            (6, Factor::Two) => Surround2F(Box::default()),
+            (8, Factor::Two) => OctoSurround2F(Box::default()),
             (1, Factor::Four) => Mono4F(InterpF::new()),
             (2, Factor::Four) => Stereo4F(InterpF::new()),
-            (4, Factor::Four) => Quad4F(InterpF::new()),
-            (6, Factor::Four) => Surround4F(InterpF::new()),
-            (8, Factor::Four) => OctoSurround4F(InterpF::new()),
+            (4, Factor::Four) => Quad4F(Box::default()),
+            (6, Factor::Four) => Surround4F(Box::default()),
+            (8, Factor::Four) => OctoSurround4F(Box::default()),
             (c, Factor::Two) => Generic2F(vec![InterpF::new(); c].into()),
             (c, Factor::Four) => Generic4F(vec![InterpF::new(); c].into()),
         })
@@ -81,7 +81,14 @@ impl UpsamplingScanner {
             ( $channels:expr, $interpolator:expr ) => {{
                 const CHANNELS: usize = $channels;
                 assert!(src.channels() == CHANNELS && peaks.len() == CHANNELS);
-                let mut tmp_peaks = <[f32; CHANNELS]>::from_fn(|i| peaks[i] as f32);
+                let Some(peaks_arr) = peaks.first_chunk_mut::<CHANNELS>() else {
+                    return;
+                };
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "true peak interpolation accumulates peaks in f32 precision"
+                )]
+                let mut tmp_peaks: [f32; CHANNELS] = peaks_arr.map(|p| p as f32);
 
                 src.foreach_frame(|frame: [T; CHANNELS]| {
                     let frame_f32: [f32; CHANNELS] = Frame::map(frame, |s| s.to_sample::<f32>());
@@ -89,8 +96,8 @@ impl UpsamplingScanner {
                         tmp_peaks.retain_max_samples(&Frame::map(*new_frame, |s| s.abs()));
                     }
                 });
-                for (dst, src) in Iterator::zip(peaks.into_iter(), &tmp_peaks) {
-                    *dst = *src as f64;
+                for (dst, src) in Iterator::zip(peaks_arr.iter_mut(), &tmp_peaks) {
+                    *dst = f64::from(*src);
                 }
             }};
         }
@@ -103,7 +110,7 @@ impl UpsamplingScanner {
                 {
                     src.foreach_sample(c, move |s| {
                         for [new_sample] in &interpolator.interpolate([s.to_sample::<f32>()]) {
-                            let new_sample = new_sample.abs() as f64;
+                            let new_sample = f64::from(new_sample.abs());
                             if new_sample > *channel_peak {
                                 *channel_peak = new_sample;
                             }

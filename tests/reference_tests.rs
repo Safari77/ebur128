@@ -35,8 +35,9 @@ macro_rules! prepare_file {
             panic!("Reference file {} not found", input_path.display());
         }
 
-        let mut e = ebur128::EbuR128::new($channel_map.len() as u32, $rate, $mode)
-            .expect("Can't create EbuR128 instance");
+        let channels = u32::try_from($channel_map.len()).expect("channel count fits in u32");
+        let mut e =
+            ebur128::EbuR128::new(channels, $rate, $mode).expect("Can't create EbuR128 instance");
         e.set_channel_map(&$channel_map).unwrap();
 
         let reader = hound::WavReader::open(&input_path).expect("Failed to read reference file");
@@ -82,8 +83,8 @@ macro_rules! test_true_peak(
         add_samples!(e, samples, $bpp);
 
         let mut max_true_peak = f64::MIN;
-        for peak in (0..$channel_map.len())
-            .map(|c| e.true_peak(c as u32).expect("Failed to get true peak")) {
+        let channels = u32::try_from($channel_map.len()).expect("channel count fits in u32");
+        for peak in (0..channels).map(|c| e.true_peak(c).expect("Failed to get true peak")) {
             if peak > max_true_peak {
                 max_true_peak = peak;
             }

@@ -1,7 +1,4 @@
-// std::hint::black_box is newer than the library MSRV, but benches are never built with the MSRV toolchain
-#![allow(clippy::incompatible_msrv)]
-
-use criterion::{criterion_group, criterion_main, Criterion};
+use criterion::{Criterion, criterion_group, criterion_main};
 use std::hint::black_box;
 
 use ebur128::history;

@@ -1,7 +1,5 @@
-// std::hint::black_box is newer than the library MSRV, but benches are never built with the MSRV toolchain
-#![allow(clippy::incompatible_msrv)]
-
-use criterion::{criterion_group, criterion_main, Criterion};
+use criterion::{Criterion, criterion_group, criterion_main};
+#[cfg(feature = "c-tests")]
 use std::hint::black_box;
 
 use ebur128::interp;
@@ -10,7 +8,7 @@ pub fn criterion_benchmark(c: &mut Criterion) {
     let mut data = vec![0f32; 48_000 * 5 * 2];
     let mut accumulator = 0.0;
     let step = 2.0 * std::f32::consts::PI * 440.0 / 48_000.0;
-    for out in data.chunks_exact_mut(2) {
+    for out in data.as_chunks_mut::<2>().0 {
         let val = f32::sin(accumulator);
         out[0] = val;
         out[1] = val;
@@ -59,12 +57,13 @@ pub fn criterion_benchmark(c: &mut Criterion) {
     }
     {
         let mut interp = interp::InterpF::<24, 2, _>::new();
-        let (_, data, _) = unsafe { data.align_to::<[f32; 2]>() };
-        let (_, data_out, _) = unsafe { data_out.align_to_mut::<[f32; 2]>() };
+        let (data, _) = data.as_chunks::<2>();
+        let (data_out, _) = data_out.as_chunks_mut::<2>();
+        let (data_out_chunks, _) = data_out.as_chunks_mut::<2>();
         group.bench_function("Rust", |b| {
             b.iter(|| {
                 for (input_frame, output_frames) in
-                    Iterator::zip(data.iter(), data_out.chunks_exact_mut(2))
+                    Iterator::zip(data.iter(), data_out_chunks.iter_mut())
                 {
                     output_frames.copy_from_slice(&interp.interpolate(*input_frame));
                 }
@@ -93,12 +92,13 @@ pub fn criterion_benchmark(c: &mut Criterion) {
     }
     {
         let mut interp = interp::InterpF::<12, 4, _>::new();
-        let (_, data, _) = unsafe { data.align_to::<[f32; 2]>() };
-        let (_, data_out, _) = unsafe { data_out.align_to_mut::<[f32; 2]>() };
+        let (data, _) = data.as_chunks::<2>();
+        let (data_out, _) = data_out.as_chunks_mut::<2>();
+        let (data_out_chunks, _) = data_out.as_chunks_mut::<4>();
         group.bench_function("Rust", |b| {
             b.iter(|| {
                 for (input_frame, output_frames) in
-                    Iterator::zip(data.iter(), data_out.chunks_exact_mut(4))
+                    Iterator::zip(data.iter(), data_out_chunks.iter_mut())
                 {
                     output_frames.copy_from_slice(&interp.interpolate(*input_frame));
                 }

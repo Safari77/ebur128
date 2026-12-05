@@ -239,17 +239,17 @@ pub(crate) fn default_channel_map(channels: u32) -> Vec<Channel> {
         _ => {
             let mut v = vec![Channel::Unused; channels as usize];
 
-            let set_channels = std::cmp::min(channels as usize, 6);
-            v[0..set_channels].copy_from_slice(
-                &[
-                    Channel::Left,
-                    Channel::Right,
-                    Channel::Center,
-                    Channel::Unused,
-                    Channel::LeftSurround,
-                    Channel::RightSurround,
-                ][..set_channels],
-            );
+            let defaults = [
+                Channel::Left,
+                Channel::Right,
+                Channel::Center,
+                Channel::Unused,
+                Channel::LeftSurround,
+                Channel::RightSurround,
+            ];
+            for (dst, &src) in v.iter_mut().zip(defaults.iter()) {
+                *dst = src;
+            }
 
             v
         }
@@ -402,15 +402,16 @@ impl EbuR128 {
     /// * 5 \-> `RightSurround`
     /// * _ \-> `Unused`
     pub fn set_channel(&mut self, channel_number: u32, value: Channel) -> Result<(), Error> {
-        if channel_number >= self.channels {
-            return Err(Error::InvalidChannelIndex);
-        }
+        let slot = self
+            .channel_map
+            .get_mut(channel_number as usize)
+            .ok_or(Error::InvalidChannelIndex)?;
 
         if value == Channel::DualMono && (self.channels != 1 || channel_number != 0) {
             return Err(Error::InvalidChannelIndex);
         }
 
-        self.channel_map[channel_number as usize] = value;
+        *slot = value;
         Ok(())
     }
 
@@ -933,11 +934,10 @@ impl EbuR128 {
             return Err(Error::InvalidMode);
         }
 
-        if channel_number >= self.channels {
-            return Err(Error::InvalidChannelIndex);
-        }
-
-        Ok(self.sample_peak[channel_number as usize])
+        self.sample_peak
+            .get(channel_number as usize)
+            .copied()
+            .ok_or(Error::InvalidChannelIndex)
     }
 
     /// Get maximum sample peak from the last call to
@@ -949,11 +949,11 @@ impl EbuR128 {
             return Err(Error::InvalidMode);
         }
 
-        if channel_number >= self.channels {
-            return Err(Error::InvalidChannelIndex);
-        }
-
-        Ok(self.filter.sample_peak()[channel_number as usize])
+        self.filter
+            .sample_peak()
+            .get(channel_number as usize)
+            .copied()
+            .ok_or(Error::InvalidChannelIndex)
     }
 
     /// Get maximum true peak from all frames that have been processed.
@@ -971,14 +971,22 @@ impl EbuR128 {
             return Err(Error::InvalidMode);
         }
 
-        if channel_number >= self.channels {
-            return Err(Error::InvalidChannelIndex);
-        }
+        let idx = channel_number as usize;
+        let sample_peak = self
+            .sample_peak
+            .get(idx)
+            .copied()
+            .ok_or(Error::InvalidChannelIndex)?;
+        let true_peak = self
+            .true_peak
+            .get(idx)
+            .copied()
+            .ok_or(Error::InvalidChannelIndex)?;
 
-        if self.sample_peak[channel_number as usize] > self.true_peak[channel_number as usize] {
-            Ok(self.sample_peak[channel_number as usize])
+        if sample_peak > true_peak {
+            Ok(sample_peak)
         } else {
-            Ok(self.true_peak[channel_number as usize])
+            Ok(true_peak)
         }
     }
 
@@ -998,17 +1006,24 @@ impl EbuR128 {
             return Err(Error::InvalidMode);
         }
 
-        if channel_number >= self.channels {
-            return Err(Error::InvalidChannelIndex);
-        }
+        let idx = channel_number as usize;
+        let sample_peak = self
+            .filter
+            .sample_peak()
+            .get(idx)
+            .copied()
+            .ok_or(Error::InvalidChannelIndex)?;
+        let true_peak = self
+            .filter
+            .true_peak()
+            .get(idx)
+            .copied()
+            .ok_or(Error::InvalidChannelIndex)?;
 
-        let sample_peak = self.filter.sample_peak();
-        let true_peak = self.filter.true_peak();
-
-        if sample_peak[channel_number as usize] > true_peak[channel_number as usize] {
-            Ok(sample_peak[channel_number as usize])
+        if sample_peak > true_peak {
+            Ok(sample_peak)
         } else {
-            Ok(true_peak[channel_number as usize])
+            Ok(true_peak)
         }
     }
 
@@ -1030,6 +1045,10 @@ impl EbuR128 {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "test fixture sine-wave generation intentionally quantizes f32 to PCM integers"
+)]
 mod tests {
     use super::*;
     #[cfg(feature = "c-tests")]
@@ -1053,7 +1072,7 @@ mod tests {
         let mut data = vec![0i16; 48_000 * 5 * 2];
         let mut accumulator = 0.0;
         let step = 2.0 * std::f32::consts::PI * 440.0 / 48_000.0;
-        for out in data.chunks_exact_mut(2) {
+        for out in data.as_chunks_mut::<2>().0 {
             let val = f32::sin(accumulator) * (i16::MAX - 1) as f32;
             out[0] = val as i16;
             out[1] = val as i16;
@@ -1175,7 +1194,7 @@ mod tests {
         let mut data = vec![0i32; 48_000 * 5 * 2];
         let mut accumulator = 0.0;
         let step = 2.0 * std::f32::consts::PI * 440.0 / 48_000.0;
-        for out in data.chunks_exact_mut(2) {
+        for out in data.as_chunks_mut::<2>().0 {
             let val = f32::sin(accumulator) * (i32::MAX - 1) as f32;
             out[0] = val as i32;
             out[1] = val as i32;
@@ -1245,7 +1264,7 @@ mod tests {
         let mut data = vec![0.0f32; 48_000 * 5 * 2];
         let mut accumulator = 0.0;
         let step = 2.0 * std::f32::consts::PI * 440.0 / 48_000.0;
-        for out in data.chunks_exact_mut(2) {
+        for out in data.as_chunks_mut::<2>().0 {
             let val = f32::sin(accumulator);
             out[0] = val;
             out[1] = val;
@@ -1315,7 +1334,7 @@ mod tests {
         let mut data = vec![0.0f64; 48_000 * 5 * 2];
         let mut accumulator = 0.0;
         let step = 2.0 * std::f32::consts::PI * 440.0 / 48_000.0;
-        for out in data.chunks_exact_mut(2) {
+        for out in data.as_chunks_mut::<2>().0 {
             let val = f32::sin(accumulator);
             out[0] = val as f64;
             out[1] = val as f64;
@@ -1385,7 +1404,7 @@ mod tests {
         let mut data = vec![0i16; 48_000 * 5 * 2];
         let mut accumulator = 0.0;
         let step = 2.0 * std::f32::consts::PI * 440.0 / 48_000.0;
-        for out in data.chunks_exact_mut(2) {
+        for out in data.as_chunks_mut::<2>().0 {
             let val = f32::sin(accumulator) * (i16::MAX - 1) as f32;
             out[0] = val as i16;
             out[1] = val as i16;
@@ -1475,7 +1494,7 @@ mod tests {
         let mut data = vec![0i32; 48_000 * 5 * 2];
         let mut accumulator = 0.0;
         let step = 2.0 * std::f32::consts::PI * 440.0 / 48_000.0;
-        for out in data.chunks_exact_mut(2) {
+        for out in data.as_chunks_mut::<2>().0 {
             let val = f32::sin(accumulator) * (i32::MAX - 1) as f32;
             out[0] = val as i32;
             out[1] = val as i32;
@@ -1549,7 +1568,7 @@ mod tests {
         let mut data = vec![0.0f32; 48_000 * 5 * 2];
         let mut accumulator = 0.0;
         let step = 2.0 * std::f32::consts::PI * 440.0 / 48_000.0;
-        for out in data.chunks_exact_mut(2) {
+        for out in data.as_chunks_mut::<2>().0 {
             let val = f32::sin(accumulator);
             out[0] = val;
             out[1] = val;
@@ -1623,7 +1642,7 @@ mod tests {
         let mut data = vec![0.0f64; 48_000 * 5 * 2];
         let mut accumulator = 0.0;
         let step = 2.0 * std::f32::consts::PI * 440.0 / 48_000.0;
-        for out in data.chunks_exact_mut(2) {
+        for out in data.as_chunks_mut::<2>().0 {
             let val = f32::sin(accumulator);
             out[0] = val as f64;
             out[1] = val as f64;
@@ -2013,7 +2032,7 @@ mod tests {
         let mut data = vec![0.0f32; 48_000 * 5 * 2];
         let mut accumulator = 0.0;
         let step = 2.0 * std::f32::consts::PI * 440.0 / 48_000.0;
-        for out in data.chunks_exact_mut(2) {
+        for out in data.as_chunks_mut::<2>().0 {
             let val = f32::sin(accumulator);
             out[0] = val;
             out[1] = val;
@@ -2026,7 +2045,7 @@ mod tests {
         let mut data = vec![0.0f32; 48_000 * 5 * 2];
         let mut accumulator = 0.0;
         let step = 2.0 * std::f32::consts::PI * 880.0 / 48_000.0;
-        for out in data.chunks_exact_mut(2) {
+        for out in data.as_chunks_mut::<2>().0 {
             let val = f32::sin(accumulator);
             out[0] = 0.5 * val;
             out[1] = 0.5 * val;
@@ -2054,7 +2073,7 @@ mod tests {
         let mut data = vec![0.0f32; 48_000 * 5 * 2];
         let mut accumulator = 0.0;
         let step = 2.0 * std::f32::consts::PI * 440.0 / 48_000.0;
-        for out in data.chunks_exact_mut(2) {
+        for out in data.as_chunks_mut::<2>().0 {
             let val = f32::sin(accumulator);
             out[0] = val;
             out[1] = val;
@@ -2067,7 +2086,7 @@ mod tests {
         let mut data = vec![0.0f32; 48_000 * 5 * 2];
         let mut accumulator = 0.0;
         let step = 2.0 * std::f32::consts::PI * 880.0 / 48_000.0;
-        for out in data.chunks_exact_mut(2) {
+        for out in data.as_chunks_mut::<2>().0 {
             let val = f32::sin(accumulator);
             out[0] = 0.5 * val;
             out[1] = 0.5 * val;
@@ -2095,7 +2114,7 @@ mod tests {
         let mut data = vec![0.0f32; 48_000 * 3];
         let mut accumulator = 0.0;
         let step = 2.0 * std::f32::consts::PI * 440.0 / 48_000.0;
-        for out in data.chunks_exact_mut(1) {
+        for out in data.as_chunks_mut::<1>().0 {
             let val = f32::sin(accumulator);
             out[0] = val;
             accumulator += step;
@@ -2107,7 +2126,7 @@ mod tests {
         let mut ebu_chunks = Vec::new();
         for i in 0..3usize {
             let mut ebu_chunk = EbuR128::new(1, 48_000, Mode::all() & !Mode::HISTOGRAM).unwrap();
-            let start_index = std::cmp::max(i as isize * 48_000, 0) as usize;
+            let start_index = std::cmp::max(i.cast_signed() * 48_000, 0) as usize;
             let stop_index = std::cmp::min(start_index + 48_000 + (48_00 * 3), data.len());
             if start_index > 0 {
                 ebu_chunk
@@ -2144,7 +2163,7 @@ mod tests {
         let mut data = vec![0.0f32; 48_000 * 3];
         let mut accumulator = 0.0;
         let step = 2.0 * std::f32::consts::PI * 440.0 / 48_000.0;
-        for out in data.chunks_exact_mut(1) {
+        for out in data.as_chunks_mut::<1>().0 {
             let val = f32::sin(accumulator);
             out[0] = val;
             accumulator += step;
@@ -2157,7 +2176,7 @@ mod tests {
         for i in 0..3usize {
             let mut ebu_chunk =
                 EbuR128::new(1, 48_000, Mode::all() | Mode::HISTOGRAM & !Mode::HISTOGRAM).unwrap();
-            let start_index = std::cmp::max(i as isize * 48_000, 0) as usize;
+            let start_index = std::cmp::max(i.cast_signed() * 48_000, 0) as usize;
             let stop_index = std::cmp::min(start_index + 48_000 + (48_00 * 3), data.len());
             if start_index > 0 {
                 ebu_chunk
@@ -2377,7 +2396,7 @@ mod tests {
     #[test]
     fn infinity_handling() {
         let mut data = vec![0.0f32; 44_100 * 80];
-        for out in data.chunks_exact_mut(2) {
+        for out in data.as_chunks_mut::<2>().0 {
             out[0] = f32::INFINITY;
             out[1] = f32::NEG_INFINITY;
         }
@@ -2413,7 +2432,7 @@ mod tests {
     #[test]
     fn nan_handling() {
         let mut data = vec![0.0f32; 44_100 * 80];
-        for out in data.chunks_exact_mut(2) {
+        for out in data.as_chunks_mut::<2>().0 {
             out[0] = f32::NAN;
             out[1] = f32::NAN;
         }
