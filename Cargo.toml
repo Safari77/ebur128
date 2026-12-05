@@ -97,3 +97,36 @@ required-features = ["reference-tests"]
 
 [profile.dev]
 opt-level = 1
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+debug = true
+strip = false
+codegen-units = 1
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[lints.clippy]
+# 1. Prevent DoS via unexpected panics
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+indexing_slicing = "warn"
+
+# 2. Prevent integer truncation & sign mismatch bugs
+cast_possible_truncation = "warn"
+cast_possible_wrap = "warn"
+
+# 3. Async & Networking Safety (Tokio / Axum specific)
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+
+# 4. Strict correctness & clean resource cleanup
+exit = "deny"
+mem_forget = "deny"
+large_futures = "warn"
