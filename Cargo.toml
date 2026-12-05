@@ -104,7 +104,7 @@ strip = false
 codegen-units = 1
 
 [lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "deny"
 unused_must_use = "deny"
 
 [lints.clippy]

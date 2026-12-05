@@ -34,6 +34,8 @@
 //!   * True peak scanning
 //!   * Supports all samplerates by recalculation of the filter coefficients
 
+#![cfg_attr(not(feature = "capi"), forbid(unsafe_code))]
+
 mod ebur128;
 pub use self::ebur128::*;
 pub use self::utils::energy_to_loudness;
@@ -77,5 +79,9 @@ pub mod tests {
 }
 
 #[cfg(feature = "capi")]
+#[expect(
+    unsafe_code,
+    reason = "C ABI FFI bindings require unsafe extern functions and raw pointer handling"
+)]
 #[allow(clippy::missing_safety_doc)]
 pub mod capi;
